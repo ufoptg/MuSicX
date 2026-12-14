@@ -21,7 +21,7 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.DismissedKmpUpdateKey
 import com.metrolist.music.constants.DismissedStandaloneUpdateKey
 import com.metrolist.music.constants.UpdateNotificationsEnabledKey
-import com.metrolist.music.innertube.models.ReleaseInfo
+import com.metrolist.music.utils.Updater.ReleaseInfo
 import kotlinx.coroutines.flow.first
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences

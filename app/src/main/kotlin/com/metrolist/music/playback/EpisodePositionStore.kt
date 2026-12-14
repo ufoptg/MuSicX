@@ -7,7 +7,7 @@
 package com.metrolist.music.playback
 
 import com.metrolist.music.db.MusicDatabase
-import com.metrolist.music.utils.SilentHandler
+import com.metrolist.music.extensions.SilentHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
