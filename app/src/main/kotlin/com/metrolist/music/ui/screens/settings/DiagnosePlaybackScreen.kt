@@ -21,11 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -79,7 +75,7 @@ fun DiagnosePlaybackScreen(
                 navigationIcon = {
                     IconButton(onClick = { navController.navigateUp() }) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            painter = painterResource(R.drawable.arrow_back),
                             contentDescription = stringResource(R.string.back),
                         )
                     }
@@ -179,11 +175,13 @@ fun DiagnosePlaybackScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                imageVector = when (section.status) {
-                                    DiagnosticStatus.OK -> Icons.Filled.CheckCircle
-                                    DiagnosticStatus.WARNING -> Icons.Filled.Warning
-                                    DiagnosticStatus.FAILED -> Icons.Filled.Error
-                                },
+                                painter = painterResource(
+                                    when (section.status) {
+                                        DiagnosticStatus.OK -> R.drawable.check
+                                        DiagnosticStatus.WARNING -> R.drawable.warning
+                                        DiagnosticStatus.FAILED -> R.drawable.error
+                                    }
+                                ),
                                 contentDescription = section.status.name,
                                 tint = when (section.status) {
                                     DiagnosticStatus.OK -> Color(0xFF4CAF50)

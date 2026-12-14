@@ -419,7 +419,7 @@ class PlayerConnection(
             Timber.tag(TAG).w("playQueue called before player ready; delegating to service")
         }
         // Latency instrumentation: mark play requested
-        val mediaId = queue.preloadItem?.mediaId
+        val mediaId = queue.preloadItem?.id
         markPlayRequested(mediaId)
         try {
             service.playQueue(queue)

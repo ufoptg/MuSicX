@@ -2386,7 +2386,7 @@ class MusicService :
                         videoId = mediaId,
                         audioQuality = audioQuality,
                         connectivityManager = connectivityManager,
-                        contentHints = InnerTubeXPlayer.ContentHints(
+                        contentHints = ContentHints(
                             isExplicit = song?.explicit,
                             isUploaded = song?.isUploaded,
                         ),
@@ -2395,8 +2395,8 @@ class MusicService :
                     playbackData?.let { data ->
                         CachedStreamUrl(
                             url = data.streamUrl,
-                            requestHeaders = data.requestHeaders,
-                            clientName = data.clientName,
+                            requestHeaders = data.streamHeaders,
+                            clientName = data.streamClient,
                             requireBoundedRange = data.requireBoundedRange,
                             rangeChunkSizeBytes = data.rangeChunkSizeBytes,
                             useRangeChunks = data.useRangeChunks,

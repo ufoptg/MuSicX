@@ -236,7 +236,7 @@ fun SettingsScreen(
                 )
                 add(
                     Material3SettingsItem(
-                        icon = painterResource(R.drawable.music),
+                        icon = painterResource(R.drawable.music_note),
                         title = { Text(stringResource(R.string.diagnose_playback_title)) },
                         onClick = { navController.navigate("settings/diagnose") }
                     )
