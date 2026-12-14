@@ -6,6 +6,8 @@
 
 package com.metrolist.music.viewmodels
 
+import com.metrolist.music.extensions.stringArg
+
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -57,7 +59,7 @@ constructor(
     private val database: MusicDatabase,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    val playlistId = savedStateHandle.get<String>("playlistId")!!
+    val playlistId = savedStateHandle.stringArg("playlistId").orEmpty()
     val playlist =
         database
             .playlist(playlistId)

@@ -46,7 +46,7 @@ import com.metrolist.music.utils.reportException
 import com.metrolist.music.utils.ArtistNameAliases
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
 import java.io.FileInputStream
@@ -80,7 +80,8 @@ class BackupRestoreViewModel @Inject constructor(
     val database: MusicDatabase,
 ) : ViewModel() {
     fun backup(context: Context, uri: Uri) {
-        runCatching {
+        viewModelScope.launch(Dispatchers.IO) {
+        val result = runCatching {
             context.applicationContext.contentResolver.openOutputStream(uri)?.use {
                 it.buffered().zipOutputStream().use { outputStream ->
                     (context.filesDir / "datastore" / SETTINGS_FILENAME).inputStream().buffered()
@@ -90,9 +91,7 @@ class BackupRestoreViewModel @Inject constructor(
                         }
                     outputStream.putNextEntry(ZipEntry(ArtistNameAliases.BACKUP_FILENAME))
                     outputStream.write(ArtistNameAliases.serialize().encodeToByteArray())
-                    runBlocking(Dispatchers.IO) {
-                        database.checkpoint()
-                    }
+                    database.checkpoint()
                     val dbPath = database.openHelper.writableDatabase.path
                     if (dbPath != null) {
                         FileInputStream(dbPath).use { inputStream ->
@@ -116,11 +115,17 @@ class BackupRestoreViewModel @Inject constructor(
                     }
                 }
             }
-        }.onSuccess {
-            Toast.makeText(context, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            reportException(it)
-            Toast.makeText(context, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
+        }
+            if (result.isSuccess) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                reportException(result.exceptionOrNull() ?: IllegalStateException("Backup failed"))
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -286,13 +291,11 @@ class BackupRestoreViewModel @Inject constructor(
                                     androidx.datastore.preferences.core.PreferenceDataStoreFactory.create {
                                         stageSettings
                                     }
-                                kotlinx.coroutines.runBlocking {
-                                    stageDataStore.edit { prefs ->
-                                        prefs.remove(InnerTubeCookieKey)
-                                        prefs.remove(VisitorDataKey)
-                                        prefs.remove(DataSyncIdKey)
-                                        prefs.remove(InnerTubeAuthUserKey)
-                                    }
+                                stageDataStore.edit { prefs ->
+                                    prefs.remove(InnerTubeCookieKey)
+                                    prefs.remove(VisitorDataKey)
+                                    prefs.remove(DataSyncIdKey)
+                                    prefs.remove(InnerTubeAuthUserKey)
                                 }
 
                                 val actualSettings = File(

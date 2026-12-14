@@ -47,7 +47,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import timber.log.Timber
@@ -58,6 +57,12 @@ import java.net.PasswordAuthentication
 import java.net.Proxy
 import java.util.Locale
 import javax.inject.Inject
+
+/**
+ * Coil disk-cache size for [App.newImageLoader]: the background pre-read value when
+ * available, else the default. Must never block — newImageLoader runs on the main thread.
+ */
+fun resolveCoilCacheSizeMb(prefetched: Int?): Int = prefetched ?: 512
 
 @HiltAndroidApp
 class App :
@@ -336,9 +341,7 @@ class App :
     private var cachedCoilCacheSize: Int? = null
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val cacheSize = cachedCoilCacheSize ?: runBlocking {
-            dataStore.data.map { it[MaxImageCacheSizeKey] ?: 512 }.first()
-        }
+        val cacheSize = resolveCoilCacheSizeMb(cachedCoilCacheSize)
         return ImageLoader
             .Builder(this)
             .apply {

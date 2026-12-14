@@ -1159,4 +1159,10 @@
     <string name="top_result">Top result</string>
     <string name="other">Other</string>
     <string name="discover_something_new">Discover Something New</string>
+    <string name="diagnose_playback_title">Diagnose Playback</string>
+    <string name="diagnose_playback_description">Run a quick check of your playback setup. This tests network connectivity, stream resolution, and player configuration. Results can be copied or shared for troubleshooting.</string>
+    <string name="diagnose_run_button">Run Diagnostics</string>
+    <string name="diagnose_running">Running…</string>
+    <string name="diagnose_copy">Copy Report</string>
+    <string name="diagnose_share">Share</string>
 </resources>

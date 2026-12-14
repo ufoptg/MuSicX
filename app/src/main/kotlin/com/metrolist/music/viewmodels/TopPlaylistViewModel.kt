@@ -6,6 +6,8 @@
 
 package com.metrolist.music.viewmodels
 
+import com.metrolist.music.extensions.stringArg
+
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -35,7 +37,7 @@ constructor(
     database: MusicDatabase,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    val top = savedStateHandle.get<String>("top")!!
+    val top = savedStateHandle.stringArg("top").orEmpty()
 
     val topPeriod = MutableStateFlow(MyTopFilter.ALL_TIME)
 

@@ -12,7 +12,6 @@ import com.metrolist.music.constants.AlarmRandomSongKey
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -64,24 +63,12 @@ object MusicAlarmStore {
         }
     }
 
-    fun loadBlocking(context: Context): List<MusicAlarmEntry> {
-        return runBlocking {
-            load(context)
-        }
-    }
-
     suspend fun save(context: Context, entries: List<MusicAlarmEntry>) {
         saveProtected(context, entries)
         context.safeDataStoreEdit { prefs ->
             prefs[AlarmEntriesKey] = serialize(entries)
             prefs[AlarmNextTriggerAtKey] = entries.filter { it.enabled }.minOfOrNull { it.nextTriggerAt.takeIf { time -> time > 0L } ?: Long.MAX_VALUE }
                 ?.takeIf { it != Long.MAX_VALUE } ?: -1L
-        }
-    }
-
-    fun saveBlocking(context: Context, entries: List<MusicAlarmEntry>) {
-        runBlocking {
-            save(context, entries)
         }
     }
 

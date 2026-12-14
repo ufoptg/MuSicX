@@ -95,9 +95,10 @@ constructor(
                     null
                 }
 
-                if (providerResult != null && providerResult.isSuccess) {
+                val lyrics = if (providerResult?.isSuccess == true) providerResult.getOrNull() else null
+                if (lyrics != null) {
                     Timber.tag("LyricsHelper").i("Got lyrics from ${provider.name}")
-                    val filtered = LyricsUtils.filterLyricsCreditLines(providerResult.getOrNull()!!)
+                    val filtered = LyricsUtils.filterLyricsCreditLines(lyrics)
                     return@withTimeoutOrNull LyricsWithProvider(filtered, provider.name)
                 } else {
                     val errorMsg = providerResult?.exceptionOrNull()?.message ?: "timeout or exception"

@@ -1083,9 +1083,11 @@ class ListenTogetherManager
                         }
 
                         if (guestNeedsTrackReconcile(playTarget, player.currentMediaItem?.mediaId)) {
-                            reconcileGuestToHostTrack(playTarget!!, wantPlaying = true, positionMs = adjustedPos)
-                            lastSyncActionTime = now
-                            return
+                            playTarget?.let { target ->
+                                reconcileGuestToHostTrack(target, wantPlaying = true, positionMs = adjustedPos)
+                                lastSyncActionTime = now
+                                return
+                            }
                         }
 
                         val posDiff = kotlin.math.abs(player.currentPosition - adjustedPos)
@@ -1148,9 +1150,11 @@ class ListenTogetherManager
                         }
 
                         if (guestNeedsTrackReconcile(pauseTarget, player.currentMediaItem?.mediaId)) {
-                            reconcileGuestToHostTrack(pauseTarget!!, wantPlaying = false, positionMs = pos)
-                            lastSyncActionTime = now
-                            return
+                            pauseTarget?.let { target ->
+                                reconcileGuestToHostTrack(target, wantPlaying = false, positionMs = pos)
+                                lastSyncActionTime = now
+                                return
+                            }
                         }
 
                         val posDiff = kotlin.math.abs(player.currentPosition - pos)

@@ -88,11 +88,12 @@ class PoTokenGenerator(context: Context) {
     private suspend fun getWebClientPoToken(videoId: String, sessionId: String, forceRecreate: Boolean): PoTokenResult {
         val (poTokenGenerator, streamingPot, hasBeenRecreated) =
             webPoTokenGenLock.withLock {
+                val existingGenerator = webPoTokenGenerator
                 val shouldRecreate =
-                    forceRecreate || webPoTokenGenerator == null || webPoTokenGenerator!!.isExpired ||
+                    forceRecreate || existingGenerator == null || existingGenerator.isExpired ||
                         // Renderer died (OOM kill) — recreate proactively instead of letting the
                         // first post-crash generatePoToken() fail against the dead instance.
-                        webPoTokenGenerator!!.isDead ||
+                        existingGenerator.isDead ||
                         webPoTokenSessionId != sessionId
 
                 if (shouldRecreate) {
@@ -128,7 +129,12 @@ class PoTokenGenerator(context: Context) {
                     Timber.tag(TAG).d("Streaming PO token generated")
                 }
 
-                Triple(webPoTokenGenerator!!, webPoTokenStreamingPot!!, shouldRecreate)
+                // Non-null here: either retained above or just created and assigned in the recreate block.
+                Triple(
+                    webPoTokenGenerator ?: error("PoToken generator missing after creation"),
+                    webPoTokenStreamingPot ?: error("Streaming PoToken missing after creation"),
+                    shouldRecreate,
+                )
             }
 
         val playerPot = try {

@@ -22,7 +22,6 @@ import android.content.pm.ServiceInfo
 import android.database.SQLException
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.AudioEffect
 import com.metrolist.music.playback.audio.VolumeNormalizationAudioProcessor
@@ -318,11 +317,35 @@ class MusicService :
     lateinit var listenTogetherManager: com.metrolist.music.listentogether.ListenTogetherManager
 
     private lateinit var audioManager: AudioManager
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var lastAudioFocusState = AudioManager.AUDIOFOCUS_NONE
-    private var wasPlayingBeforeAudioFocusLoss = false
-    private var hasAudioFocus = false
-    private var reentrantFocusGain = false
+
+    private val audioFocusController by lazy {
+        AudioFocusController(
+            audioManager = audioManager,
+            scope = scope,
+            playerProvider = { player },
+            isCasting = { castConnectionHandler?.isCasting?.value == true },
+            onApplyVolume = { applyEffectiveVolume() },
+        )
+    }
+
+    private val audioNormalizer by lazy {
+        AudioNormalizer(
+            context = this,
+            scope = scope,
+            database = database,
+            mainPlayerProvider = { player },
+            isMainPlayer = { ::player.isInitialized && it === player },
+            isCrossfadingProvider = { isCrossfading },
+        )
+    }
+
+    private val episodePositionStore by lazy {
+        EpisodePositionStore(
+            database = database,
+            scope = scope,
+        )
+    }
+
     private var wasPlayingBeforeVolumeMute = false
     private var isPausedByVolumeMute = false
 
@@ -382,7 +405,6 @@ class MusicService :
     lateinit var playerVolume: MutableStateFlow<Float>
     val isMuted = MutableStateFlow(false)
     private val sleepTimerVolumeMultiplier = MutableStateFlow(1f)
-    private val audioFocusVolumeMultiplier = MutableStateFlow(1f)
 
     fun toggleMute() {
         val newMutedState = !isMuted.value
@@ -395,19 +417,15 @@ class MusicService :
         applyEffectiveVolume()
     }
 
-    private fun calculateEffectiveVolume(
-        volume: Float = playerVolume.value,
-        muted: Boolean = isMuted.value,
-        sleepTimerMultiplier: Float = sleepTimerVolumeMultiplier.value,
-        focusMultiplier: Float = audioFocusVolumeMultiplier.value,
-    ): Float {
-        if (muted) return 0f
-        return (volume * sleepTimerMultiplier * focusMultiplier).coerceIn(0f, 1f)
-    }
-
     private fun applyEffectiveVolume() {
         if (!::player.isInitialized || isCrossfading) return
-        player.volume = calculateEffectiveVolume()
+        player.volume =
+            calculateEffectiveVolume(
+                volume = playerVolume.value,
+                muted = isMuted.value,
+                sleepTimerMultiplier = sleepTimerVolumeMultiplier.value,
+                focusMultiplier = audioFocusController.audioFocusVolumeMultiplier.value,
+            )
     }
 
     var sleepTimer: SleepTimer? = null
@@ -447,23 +465,7 @@ class MusicService :
 
     private val instantSilenceSkipEnabled = MutableStateFlow(false)
 
-    private var isAudioEffectSessionOpened = false
-    private var openedAudioEffectSessionId: Int = C.AUDIO_SESSION_ID_UNSET
-    private val playerNormalizationProcessors = HashMap<Player, VolumeNormalizationAudioProcessor>()
     private val playerEqualizerProcessors = HashMap<Player, CustomEqualizerAudioProcessor>()
-
-    private var loudnessSetupJob: Job? = null
-    private var loudnessSetupGeneration: Long = 0L
-
-    @Volatile
-    private var normalizationEnabledCached: Boolean = false
-
-    @Volatile
-    private var loudnessLevelCached: LoudnessLevel = LoudnessLevel.BALANCED
-
-    private var cachedNormalizationMediaId: String? = null
-    private var cachedNormalizationGainMb: Int? = null
-    private var cachedNormalizationEnabled: Boolean = false
 
     @Volatile private var discordRpcEnabled = false
     @Volatile private var lastDiscordReconnectAttemptAtMs: Long = 0L
@@ -505,6 +507,7 @@ class MusicService :
     private var retryCount = 0
     private var initialBufferRecoveryJob: Job? = null
     private var initialBufferRecoveryAttemptedMediaId: String? = null
+    private var prefetchJob: Job? = null
     // True only when stopOnError() paused playback purely because of a network outage
     // (waitOnNetworkError exhausting its attempts). Lets triggerRetry() know it's safe —
     // and necessary — to explicitly resume playback once connectivity returns, rather than
@@ -998,7 +1001,7 @@ class MusicService :
             playerVolume,
             isMuted,
             sleepTimerVolumeMultiplier,
-            audioFocusVolumeMultiplier,
+            audioFocusController.audioFocusVolumeMultiplier,
         ) { volume, muted, timerMultiplier, focusMultiplier ->
             calculateEffectiveVolume(
                 volume = volume,
@@ -1079,8 +1082,7 @@ class MusicService :
         ) { format, normalizeAudio, loudnessLevel ->
             Triple(format, normalizeAudio, loudnessLevel)
         }.collectLatest(scope) { (_, normalizeAudio, loudnessLevel) ->
-            normalizationEnabledCached = normalizeAudio
-            loudnessLevelCached = loudnessLevel
+            audioNormalizer.updatePrefs(normalizeAudio, loudnessLevel)
             setupAudioNormalization()
         }
 
@@ -1488,7 +1490,7 @@ class MusicService :
                 .build()
         createdPlayer = player
 
-        playerNormalizationProcessors[player] = normalizationProcessor
+        audioNormalizer.registerProcessor(player, normalizationProcessor)
         playerSilenceProcessors[player] = silenceProcessor
         playerEqualizerProcessors[player] = eqProcessor
         equalizerService.addAudioProcessor(eqProcessor)
@@ -1515,107 +1517,11 @@ class MusicService :
         return player
     }
 
-    private fun setupAudioFocusRequest() {
-        audioFocusRequest =
-            AudioFocusRequest
-                .Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    android.media.AudioAttributes
-                        .Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                ).setOnAudioFocusChangeListener { focusChange ->
-                    handleAudioFocusChange(focusChange)
-                }.setAcceptsDelayedFocusGain(true)
-                .build()
-    }
+    private fun setupAudioFocusRequest() = audioFocusController.setup()
 
-    private fun handleAudioFocusChange(focusChange: Int) {
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_GAIN,
-            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
-            -> {
-                hasAudioFocus = true
-                audioFocusVolumeMultiplier.value = 1f
+    private fun requestAudioFocus(): Boolean = audioFocusController.request()
 
-                if (wasPlayingBeforeAudioFocusLoss && !player.isPlaying && !reentrantFocusGain) {
-                    reentrantFocusGain = true
-                    scope.launch {
-                        delay(300)
-                        if (hasAudioFocus && wasPlayingBeforeAudioFocusLoss && !player.isPlaying) {
-                            if (castConnectionHandler?.isCasting?.value != true) {
-                                player.play()
-                            }
-                            wasPlayingBeforeAudioFocusLoss = false
-                        }
-                        reentrantFocusGain = false
-                    }
-                }
-
-                applyEffectiveVolume()
-                lastAudioFocusState = focusChange
-            }
-
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                hasAudioFocus = false
-                audioFocusVolumeMultiplier.value = 1f
-                wasPlayingBeforeAudioFocusLoss = player.isPlaying
-                if (player.isPlaying) {
-                    player.pause()
-                }
-                abandonAudioFocus()
-                lastAudioFocusState = focusChange
-            }
-
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                hasAudioFocus = false
-                audioFocusVolumeMultiplier.value = 1f
-                wasPlayingBeforeAudioFocusLoss = player.isPlaying
-                if (player.isPlaying) {
-                    player.pause()
-                }
-                lastAudioFocusState = focusChange
-            }
-
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                hasAudioFocus = false
-                audioFocusVolumeMultiplier.value = 0.2f
-                wasPlayingBeforeAudioFocusLoss = player.isPlaying
-                if (player.isPlaying) {
-                    applyEffectiveVolume()
-                }
-                lastAudioFocusState = focusChange
-            }
-
-            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK -> {
-                hasAudioFocus = true
-                audioFocusVolumeMultiplier.value = 1f
-                applyEffectiveVolume()
-                lastAudioFocusState = focusChange
-            }
-        }
-    }
-
-    private fun requestAudioFocus(): Boolean {
-        if (hasAudioFocus) return true
-
-        audioFocusRequest?.let { request ->
-            val result = audioManager.requestAudioFocus(request)
-            hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            return hasAudioFocus
-        }
-        return false
-    }
-
-    private fun abandonAudioFocus() {
-        if (hasAudioFocus) {
-            audioFocusRequest?.let { request ->
-                audioManager.abandonAudioFocusRequest(request)
-                hasAudioFocus = false
-            }
-        }
-    }
+    private fun abandonAudioFocus() = audioFocusController.abandon()
 
     private fun clearPersistedQueueFiles() {
         runCatching { filesDir.resolve(PERSISTENT_QUEUE_FILE).delete() }
@@ -1922,6 +1828,10 @@ class MusicService :
             return
         }
 
+        // Cancel pending prefetch from previous queue
+        prefetchJob?.cancel()
+        prefetchJob = null
+
         currentQueue = queue
         queueTitle = null
         val persistShuffleAcrossQueues = dataStore.get(PersistentShuffleAcrossQueuesKey, false)
@@ -1950,26 +1860,14 @@ class MusicService :
             // Track original queue size for shuffle playlist first feature
             originalQueueSize = initialStatus.items.size
             if (queue.preloadItem != null) {
-                player.addMediaItems(
-                    0,
-                    initialStatus.items.subList(0, initialStatus.mediaItemIndex),
-                )
-                player.addMediaItems(
-                    initialStatus.items.subList(
-                        initialStatus.mediaItemIndex + 1,
-                        initialStatus.items.size,
-                    ),
-                )
+                val (beforePreload, afterPreload) =
+                    preloadSplit(initialStatus.items, initialStatus.mediaItemIndex)
+                player.addMediaItems(0, beforePreload)
+                player.addMediaItems(afterPreload)
             } else {
                 player.setMediaItems(
                     initialStatus.items,
-                    if (initialStatus.mediaItemIndex >
-                        0
-                    ) {
-                        initialStatus.mediaItemIndex
-                    } else {
-                        0
-                    },
+                    assembledStartIndex(initialStatus.mediaItemIndex, initialStatus.items.size),
                     initialStatus.position,
                 )
                 player.prepare()
@@ -2242,20 +2140,13 @@ class MusicService :
         }
 
         if (dataStore.get(PreventDuplicateTracksInQueueKey, false)) {
-            val itemIds = items.map { it.mediaId }.toSet()
-            val indicesToRemove = mutableListOf<Int>()
-            val currentIndex = player.currentMediaItemIndex
-
-            for (i in 0 until player.mediaItemCount) {
-                if (i != currentIndex && player.getMediaItemAt(i).mediaId in itemIds) {
-                    indicesToRemove.add(i)
-                }
-            }
-
-            // Remove from highest index to lowest to maintain index stability
-            indicesToRemove.sortedDescending().forEach { index ->
-                player.removeMediaItem(index)
-            }
+            val queueMediaIds =
+                (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+            duplicateQueueIndices(
+                currentIndex = player.currentMediaItemIndex,
+                queueMediaIds = queueMediaIds,
+                newIds = items.map { it.mediaId }.toSet(),
+            ).forEach { index -> player.removeMediaItem(index) }
         }
 
         val insertIndex = player.currentMediaItemIndex + 1
@@ -2271,9 +2162,6 @@ class MusicService :
             if (!timeline.isEmpty) {
                 val size = timeline.windowCount
                 val currentIndex = player.currentMediaItemIndex
-
-                // Newly inserted indices are a contiguous range [insertIndex, insertIndex + items.size)
-                val newIndices = (insertIndex until (insertIndex + items.size)).toSet()
 
                 // Collect existing shuffle traversal order excluding current index
                 val orderAfter = mutableListOf<Int>()
@@ -2293,30 +2181,15 @@ class MusicService :
                 }
                 prevList.reverse() // preserve original forward order
 
-                val existingOrder = (prevList + orderAfter).filter { it != currentIndex && it !in newIndices }
-
-                // Build new shuffle order: current -> newly inserted (in insertion order) -> rest
-                val nextBlock = (insertIndex until (insertIndex + items.size)).toList()
-                val finalOrder = IntArray(size)
-                var pos = 0
-                prevList
-                    .filter { it !in newIndices }
-                    .forEach { if (it in 0 until size) finalOrder[pos++] = it }
-                finalOrder[pos++] = currentIndex
-                nextBlock.forEach { if (it in 0 until size) finalOrder[pos++] = it }
-                orderAfter
-                    .filter { it !in newIndices }
-                    .forEach { if (pos < size) finalOrder[pos++] = it }
-
-                // Fill any missing indices (safety) to ensure a full permutation
-                if (pos < size) {
-                    for (i in 0 until size) {
-                        if (!finalOrder.contains(i)) {
-                            finalOrder[pos++] = i
-                            if (pos == size) break
-                        }
-                    }
-                }
+                val finalOrder =
+                    buildInsertNextShuffleOrder(
+                        size = size,
+                        currentIndex = currentIndex,
+                        insertIndex = insertIndex,
+                        insertCount = items.size,
+                        prevOrder = prevList,
+                        nextOrder = orderAfter,
+                    )
 
                 player.setShuffleOrder(DefaultShuffleOrder(finalOrder, System.currentTimeMillis()))
             }
@@ -2325,20 +2198,13 @@ class MusicService :
 
     fun addToQueue(items: List<MediaItem>) {
         if (dataStore.get(PreventDuplicateTracksInQueueKey, false)) {
-            val itemIds = items.map { it.mediaId }.toSet()
-            val indicesToRemove = mutableListOf<Int>()
-            val currentIndex = player.currentMediaItemIndex
-
-            for (i in 0 until player.mediaItemCount) {
-                if (i != currentIndex && player.getMediaItemAt(i).mediaId in itemIds) {
-                    indicesToRemove.add(i)
-                }
-            }
-
-            // Remove from highest index to lowest to maintain index stability
-            indicesToRemove.sortedDescending().forEach { index ->
-                player.removeMediaItem(index)
-            }
+            val queueMediaIds =
+                (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+            duplicateQueueIndices(
+                currentIndex = player.currentMediaItemIndex,
+                queueMediaIds = queueMediaIds,
+                newIds = items.map { it.mediaId }.toSet(),
+            ).forEach { index -> player.removeMediaItem(index) }
         }
 
         player.addMediaItems(items)
@@ -2458,64 +2324,9 @@ class MusicService :
         startRadioSeamlessly()
     }
 
-    private fun seedLoudnessCacheFromPrefs() {
-        val prefs = startupPrefs!!
-        normalizationEnabledCached = prefs[AudioNormalizationKey] ?: true
-        loudnessLevelCached = prefs[LoudnessLevelKey].toEnum(LoudnessLevel.BALANCED)
+    private fun seedLoudnessCacheFromPrefs() = audioNormalizer.seedFromPrefs(startupPrefs!!)
 
-        Timber.tag(TAG).d(
-            "Seeded loudness cache: normalization=$normalizationEnabledCached, level=$loudnessLevelCached"
-        )
-    }
-
-    private fun applyCachedAudioNormalizationNow() {
-        if (isCrossfading) return
-        val processor = playerNormalizationProcessors[player] ?: return
-        try {
-            val gain = cachedNormalizationGainMb
-            if (cachedNormalizationMediaId == player.currentMediaItem?.mediaId &&
-                cachedNormalizationEnabled &&
-                gain != null
-            ) {
-                processor.setTargetGain(gain)
-                processor.enabled = true
-            } else {
-                processor.enabled = false
-            }
-        } catch (e: Exception) {
-            reportException(e)
-            processor.enabled = false
-        }
-    }
-
-    private fun applyAudioNormalization(
-        processor: VolumeNormalizationAudioProcessor,
-        mediaId: String,
-        loudnessDb: Double?,
-        perceptualLoudnessDb: Double?,
-        updateCache: Boolean,
-    ) {
-        val gain =
-            if (normalizationEnabledCached) {
-                normalizationGainMb(loudnessDb, perceptualLoudnessDb, loudnessLevelCached.targetLufs)
-            } else {
-                null
-            }
-
-        if (gain != null) {
-            processor.setTargetGain(gain)
-            processor.enabled = true
-        } else {
-            processor.setTargetGain(0)
-            processor.enabled = false
-        }
-
-        if (updateCache) {
-            cachedNormalizationMediaId = mediaId
-            cachedNormalizationGainMb = gain
-            cachedNormalizationEnabled = gain != null
-        }
-    }
+    private fun applyCachedAudioNormalizationNow() = audioNormalizer.applyCachedNow()
 
     private fun applyAudioNormalizationBeforePlayback(
         processor: VolumeNormalizationAudioProcessor,
@@ -2524,143 +2335,135 @@ class MusicService :
         loudnessDb: Double?,
         perceptualLoudnessDb: Double?,
         preserveCachedIfMissing: Boolean = false,
-    ) = runBlocking(Dispatchers.Main.immediate) {
-        val targetPlayer = playerProvider() ?: return@runBlocking
-        if (playerNormalizationProcessors[targetPlayer] !== processor ||
-            targetPlayer.currentMediaItem?.mediaId != mediaId
-        ) {
-            return@runBlocking
+    ) = audioNormalizer.applyBeforePlayback(
+        processor = processor,
+        playerProvider = playerProvider,
+        mediaId = mediaId,
+        loudnessDb = loudnessDb,
+        perceptualLoudnessDb = perceptualLoudnessDb,
+        preserveCachedIfMissing = preserveCachedIfMissing,
+    )
+
+    private fun setupAudioNormalization() = audioNormalizer.setup()
+
+    /**
+     * Prefetch stream URLs for the next 2 tracks in the queue.
+     * Bounded window prevents excessive network usage. Skipped when offline or on metered connection.
+     */
+    private fun prefetchNextTracks() {
+        // Cancel previous prefetch job
+        prefetchJob?.cancel()
+
+        // Skip if offline or waiting for network
+        if (!isNetworkConnected.value || waitingForNetworkConnection.value) {
+            return
         }
 
-        val isCurrentPlayer = ::player.isInitialized && targetPlayer === player
-        if (preserveCachedIfMissing &&
-            loudnessDb == null &&
-            perceptualLoudnessDb == null &&
-            isCurrentPlayer &&
-            cachedNormalizationMediaId == mediaId
-        ) {
-            return@runBlocking
+        // Skip on metered connection (data saver)
+        if (isOnMeteredConnection()) {
+            return
         }
-        if (isCurrentPlayer) {
-            loudnessSetupGeneration++
-            loudnessSetupJob?.cancel()
-            loudnessSetupJob = null
+
+        val currentIndex = player.currentMediaItemIndex
+        val mediaItemCount = player.mediaItemCount
+
+        // Get next 2 media IDs
+        val nextMediaIds = mutableListOf<String>()
+        for (i in 1..2) {
+            val nextIndex = currentIndex + i
+            if (nextIndex < mediaItemCount) {
+                player.getMediaItemAt(nextIndex)?.mediaId?.let { nextMediaIds.add(it) }
+            }
         }
-        applyAudioNormalization(
-            processor = processor,
-            mediaId = mediaId,
-            loudnessDb = loudnessDb,
-            perceptualLoudnessDb = perceptualLoudnessDb,
-            updateCache = isCurrentPlayer,
-        )
-    }
 
-    private fun setupAudioNormalization() {
-        val requestGeneration = ++loudnessSetupGeneration
-        loudnessSetupJob?.cancel()
+        if (nextMediaIds.isEmpty()) return
 
-        loudnessSetupJob = scope.launch {
-            try {
-                val currentMediaId = withContext(Dispatchers.Main) {
-                    player.currentMediaItem?.mediaId
+        prefetchJob = scope.launch(Dispatchers.IO + SilentHandler) {
+            songUrlCache.prefetch(nextMediaIds) { mediaId ->
+                try {
+                    val song = database.songEntity(mediaId)
+                    val playbackData = InnerTubeXPlayer.playerResponseForPlayback(
+                        videoId = mediaId,
+                        audioQuality = audioQuality,
+                        connectivityManager = connectivityManager,
+                        contentHints = InnerTubeXPlayer.ContentHints(
+                            isExplicit = song?.explicit,
+                            isUploaded = song?.isUploaded,
+                        ),
+                    ).getOrNull()
+
+                    playbackData?.let { data ->
+                        CachedStreamUrl(
+                            url = data.streamUrl,
+                            requestHeaders = data.requestHeaders,
+                            clientName = data.clientName,
+                            requireBoundedRange = data.requireBoundedRange,
+                            rangeChunkSizeBytes = data.rangeChunkSizeBytes,
+                            useRangeChunks = data.useRangeChunks,
+                        )
+                    }
+                } catch (e: Exception) {
+                    null
                 }
-
-                val normalizeAudio = normalizationEnabledCached
-
-                if (normalizeAudio && currentMediaId != null) {
-                    val format = withContext(Dispatchers.IO) {
-                        database.format(currentMediaId).first()
-                    }
-
-                    Timber.tag(TAG).d("Audio normalization enabled: $normalizeAudio")
-
-                    withContext(Dispatchers.Main) {
-                        if (!isActive || requestGeneration != loudnessSetupGeneration) return@withContext
-                        if (player.currentMediaItem?.mediaId != currentMediaId) return@withContext
-
-                        val processor = playerNormalizationProcessors[player] ?: return@withContext
-                        if (format != null || cachedNormalizationMediaId != currentMediaId) {
-                            applyAudioNormalization(
-                                processor = processor,
-                                mediaId = currentMediaId,
-                                loudnessDb = format?.loudnessDb,
-                                perceptualLoudnessDb = format?.perceptualLoudnessDb,
-                                updateCache = true,
-                            )
-                        }
-                    }
-                } else {
-                    withContext(Dispatchers.Main) {
-                        if (!isActive || requestGeneration != loudnessSetupGeneration) return@withContext
-                        cachedNormalizationMediaId = null
-                        cachedNormalizationGainMb = null
-                        cachedNormalizationEnabled = false
-                        playerNormalizationProcessors.values.forEach { it.enabled = false }
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                reportException(e)
-                playerNormalizationProcessors.values.forEach { it.enabled = false }
             }
         }
     }
 
-    private fun openAudioEffectSession() {
-        val audioSessionId = player.audioSessionId
-        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) {
+    /**
+     * Check if current network connection is metered (data saver / mobile data).
+     */
+    private fun isOnMeteredConnection(): Boolean {
+        return try {
+            connectivityManager.isActiveNetworkMetered
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Predictively download next 2 tracks in queue (unmetered only).
+     * Reuses Task 13 guardrails: bounded window, unmetered-only, cancel on queue change.
+     * Targets DownloadUtil instead of stream cache.
+     */
+    private fun predictiveDownloadNextTracks() {
+        // Skip if offline or waiting for network
+        if (!isNetworkConnected.value || waitingForNetworkConnection.value) {
             return
         }
 
-        if (isAudioEffectSessionOpened && openedAudioEffectSessionId == audioSessionId) {
+        // Skip on metered connection (data saver) - downloads are expensive
+        if (isOnMeteredConnection()) {
             return
         }
 
-        if (isAudioEffectSessionOpened && openedAudioEffectSessionId > 0) {
-            closeAudioEffectSession(sessionIdOverride = openedAudioEffectSessionId, clearNormalizationCache = false)
+        val currentIndex = player.currentMediaItemIndex
+        val mediaItemCount = player.mediaItemCount
+
+        // Get next 2 media IDs
+        for (i in 1..2) {
+            val nextIndex = currentIndex + i
+            if (nextIndex < mediaItemCount) {
+                player.getMediaItemAt(nextIndex)?.mediaId?.let { mediaId ->
+                    scope.launch(Dispatchers.IO + SilentHandler) {
+                        try {
+                            downloadUtil.download(mediaId)
+                            Timber.tag(TAG).d("Predictively downloading next track: $mediaId")
+                        } catch (e: Exception) {
+                            // Swallow failures - playback will stream on demand
+                        }
+                    }
+                }
+            }
         }
+    }
 
-        isAudioEffectSessionOpened = true
-        openedAudioEffectSessionId = audioSessionId
+    private fun openAudioEffectSession() = audioNormalizer.openEffectSession()
 
-        sendBroadcast(
-            Intent(android.media.audiofx.AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                putExtra(android.media.audiofx.AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
-                putExtra(android.media.audiofx.AudioEffect.EXTRA_PACKAGE_NAME, packageName)
-                putExtra(android.media.audiofx.AudioEffect.EXTRA_CONTENT_TYPE, android.media.audiofx.AudioEffect.CONTENT_TYPE_MUSIC)
-            },
+    private fun closeAudioEffectSession(sessionIdOverride: Int? = null, clearNormalizationCache: Boolean = true) =
+        audioNormalizer.closeEffectSession(
+            sessionIdOverride = sessionIdOverride,
+            clearNormalizationCache = clearNormalizationCache,
         )
-    }
-
-    private fun closeAudioEffectSession(sessionIdOverride: Int? = null, clearNormalizationCache: Boolean = true) {
-        val sessionIdToClose = sessionIdOverride ?: openedAudioEffectSessionId
-
-        loudnessSetupGeneration++
-        loudnessSetupJob?.cancel()
-        loudnessSetupJob = null
-
-        // Guard: only release/reset state if closing the currently active session
-        val isClosingCurrentSession =
-            isAudioEffectSessionOpened &&
-                    openedAudioEffectSessionId != C.AUDIO_SESSION_ID_UNSET &&
-                    sessionIdToClose == openedAudioEffectSessionId
-
-        if (isClosingCurrentSession) {
-
-            isAudioEffectSessionOpened = false
-            openedAudioEffectSessionId = C.AUDIO_SESSION_ID_UNSET
-        }
-
-        if (sessionIdToClose != C.AUDIO_SESSION_ID_UNSET && sessionIdToClose > 0) {
-            sendBroadcast(
-                Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionIdToClose)
-                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
-                },
-            )
-        }
-    }
 
     private var previousMediaItemIndex = C.INDEX_UNSET
     private var previousEpisodeId: String? = null
@@ -2678,30 +2481,20 @@ class MusicService :
     private fun saveEpisodePosition(
         episodeId: String,
         positionMs: Long,
-    ) {
-        if (positionMs < 3000) return // Don't save if less than 3 seconds played
-        scope.launch(Dispatchers.IO + SilentHandler) {
-            database.updatePlaybackPosition(episodeId, positionMs)
-            Timber.tag(TAG).d("Saved episode position: $episodeId at ${positionMs}ms")
-        }
-    }
+    ) = episodePositionStore.save(episodeId, positionMs)
 
     /**
      * Restore podcast episode playback position from database.
      * Seeks to saved position if available.
      */
     private fun restoreEpisodePosition(episodeId: String) {
-        scope.launch(Dispatchers.IO + SilentHandler) {
-            val savedPosition = database.getPlaybackPosition(episodeId)
-            if (savedPosition != null && savedPosition > 0) {
-                withContext(Dispatchers.Main) {
-                    if (player.currentMediaItem?.mediaId == episodeId) {
-                        player.seekTo(savedPosition)
-                        Timber.tag(TAG).d("Restored episode position: $episodeId to ${savedPosition}ms")
-                    }
-                }
-            }
-        }
+        episodePositionStore.restore(
+            episodeId = episodeId,
+            playerProvider = { if (::player.isInitialized) player else null },
+            onRestored = { savedPosition ->
+                Timber.tag(TAG).d("Restored episode position: $episodeId to ${savedPosition}ms")
+            },
+        )
     }
 
     override fun onMediaItemTransition(
@@ -2759,6 +2552,12 @@ class MusicService :
         lastPlaybackSpeed = -1.0f // force update song
 
         setupAudioNormalization()
+
+        // Prefetch next 2 tracks' streams (bounded window)
+        prefetchNextTracks()
+
+        // Predictively download next tracks (unmetered only)
+        predictiveDownloadNextTracks()
 
         scrobbleManager?.onSongStop()
         if (player.playWhenReady && player.playbackState == Player.STATE_READY) {
@@ -3210,117 +3009,6 @@ class MusicService :
         }
     }
 
-    /**
-     * Extracts the HTTP response code from an error's cause chain.
-     * Returns null if no HTTP response code is found.
-     */
-    private fun getHttpResponseCode(error: PlaybackException): Int? {
-        var cause: Throwable? = error.cause
-        while (cause != null) {
-            if (cause is HttpDataSource.InvalidResponseCodeException) {
-                return cause.responseCode
-            }
-            cause = cause.cause
-        }
-        return null
-    }
-
-    /**
-     * Checks if the error is caused by an expired/forbidden URL (HTTP 403 or 410).
-     * This typically happens when a YouTube stream URL expires.
-     */
-    private fun isExpiredUrlError(error: PlaybackException): Boolean {
-        val responseCode = getHttpResponseCode(error)
-        return responseCode == 403 || responseCode == 410
-    }
-
-    /**
-     * Checks if the error is a Range Not Satisfiable error (HTTP 416).
-     * This happens when cached data doesn't match the actual stream size.
-     */
-    private fun isRangeNotSatisfiableError(error: PlaybackException): Boolean {
-        val responseCode = getHttpResponseCode(error)
-        return responseCode == 416
-    }
-
-    /**
-     * Checks if the error is a "page needs to be reloaded" error.
-     * This is a YouTube-specific error that requires refreshing the stream.
-     */
-    private fun isPageReloadError(error: PlaybackException): Boolean {
-        val errorMessage = error.message?.lowercase() ?: ""
-        val causeMessage = error.cause?.message?.lowercase() ?: ""
-        val innerCauseMessage =
-            error.cause
-                ?.cause
-                ?.message
-                ?.lowercase() ?: ""
-
-        val reloadKeywords =
-            listOf(
-                "page needs to be reloaded",
-                "pagina deve essere ricaricata",
-                "la pagina deve essere ricaricata",
-                "page must be reloaded",
-                "reload",
-                "ricaricata",
-            )
-
-        return reloadKeywords.any { keyword ->
-            errorMessage.contains(keyword) ||
-                causeMessage.contains(keyword) ||
-                innerCauseMessage.contains(keyword)
-        }
-    }
-
-    private fun isNetworkRelatedError(error: PlaybackException): Boolean {
-        // Don't treat specific errors as network errors - they need special handling
-        if (isExpiredUrlError(error) || isRangeNotSatisfiableError(error) || isPageReloadError(error)) {
-            return false
-        }
-        return error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-            error.cause is java.net.ConnectException ||
-            error.cause is java.net.UnknownHostException ||
-            (error.cause as? PlaybackException)?.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-    }
-
-    /**
-     * Checks if the error is caused by AudioTrack write or initialization failures.
-     * These errors indicate the audio renderer is in a corrupted/invalid state.
-     */
-    private fun isAudioRendererError(error: PlaybackException): Boolean =
-        error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
-            (error.cause as? PlaybackException)?.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
-            (error.cause as? PlaybackException)?.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
-
-    /**
-     * Checks if the error is an IO_FILE_NOT_FOUND (ENOENT).
-     *
-     * In practice this surfaces when the player cache reports a chunk as cached
-     * but the backing file has been evicted/removed (e.g. LRU eviction racing
-     * with a buffer read, an external cache wipe, or partial corruption).
-     * CacheDataSource then falls back to the upstream DefaultDataSource with a
-     * URI that is just the bare mediaId (no scheme), which is interpreted as a
-     * local file path and fails to open.
-     */
-    private fun isFileNotFoundError(error: PlaybackException): Boolean =
-        error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
-            (error.cause as? PlaybackException)?.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
-
-    private fun isRemotePlaybackError(error: PlaybackException): Boolean =
-        error.errorCode == PlaybackException.ERROR_CODE_REMOTE_ERROR
-
-    private fun isStreamClientError(error: PlaybackException): Boolean =
-        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
-            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-            error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
-            error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
-
     override fun onPlayerError(error: PlaybackException) {
         super.onPlayerError(error)
 
@@ -3336,7 +3024,14 @@ class MusicService :
             .w(error, "Player error occurred for $mediaId: errorCode=${error.errorCode}, message=${error.message}")
         reportException(error)
 
-        if (mediaId != null && hasExceededRetryLimit(mediaId)) {
+        val action =
+            classifyPlaybackError(
+                error = error,
+                hasNetwork = isNetworkConnected.value,
+                retryLimitExceeded = mediaId != null && hasExceededRetryLimit(mediaId),
+            )
+
+        if (action == PlaybackErrorAction.FINAL_FAILURE && mediaId != null) {
             Timber.tag(TAG).w("Song $mediaId has exceeded retry limit, skipping")
             markSongAsFailed(mediaId)
             handleFinalFailure()
@@ -3347,68 +3042,59 @@ class MusicService :
             performAggressiveCacheClear(mediaId)
         }
 
-        when {
-            isAudioRendererError(error) -> {
+        when (action) {
+            // FINAL_FAILURE with a null mediaId cannot happen (the retry limit needs a mediaId); handled above otherwise.
+            PlaybackErrorAction.FINAL_FAILURE -> Unit
+
+            PlaybackErrorAction.AUDIO_RENDERER_RECOVER -> {
                 Timber.tag(TAG).d("AudioTrack error detected (${error.errorCode}), performing safe recovery")
                 handleAudioRendererError(mediaId)
-                return
             }
 
-            isRangeNotSatisfiableError(error) -> {
+            PlaybackErrorAction.RANGE_RECOVER -> {
                 Timber.tag(TAG).d("Range Not Satisfiable (416) detected, performing strict recovery")
                 handleRangeNotSatisfiableError(mediaId)
-                return
             }
 
-            isPageReloadError(error) -> {
+            PlaybackErrorAction.PAGE_RELOAD_RECOVER -> {
                 Timber.tag(TAG).d("Page reload error detected, performing strict recovery")
                 handlePageReloadError(mediaId)
-                return
             }
 
-            isExpiredUrlError(error) -> {
-                Timber.tag(TAG).d("Expired URL (403/410) detected, refreshing stream URL")
+            PlaybackErrorAction.EXPIRED_URL_REFRESH -> {
+                Timber.tag(TAG).d("Expired URL / remote playback error detected (${error.errorCode}), refreshing stream URL")
                 handleExpiredUrlError(mediaId, failedStreamClient)
-                return
             }
 
-            isFileNotFoundError(error) -> {
+            PlaybackErrorAction.FILE_NOT_FOUND_REFRESH -> {
                 Timber.tag(TAG).d("Cache file missing (ENOENT) detected, refreshing stream")
                 handleFileNotFoundError(mediaId)
-                return
             }
 
-            isRemotePlaybackError(error) -> {
-                Timber.tag(TAG).d("Remote playback error detected (${error.errorCode}), refreshing stream URL")
-                handleExpiredUrlError(mediaId, failedStreamClient)
-                return
-            }
-
-            !isNetworkConnected.value -> {
+            PlaybackErrorAction.WAIT_FOR_NETWORK -> {
                 Timber.tag(TAG).d("No internet connection, waiting for connection")
                 waitOnNetworkError()
-                return
             }
 
-            isNetworkRelatedError(error) -> {
+            PlaybackErrorAction.GENERIC_IO_RETRY -> {
                 Timber.tag(TAG).d("Network-related error detected while connected, attempting recovery")
                 handleGenericIOError(mediaId)
-                return
             }
 
-            isStreamClientError(error) -> {
+            PlaybackErrorAction.STREAM_CLIENT_SWITCH -> {
                 Timber.tag(TAG).d("Stream client error detected (${error.errorCode}), trying the next client")
                 handleStreamClientError(mediaId, failedStreamClient)
-                return
             }
-        }
 
-        if (dataStore.get(AutoSkipNextOnErrorKey, false)) {
-            Timber.tag(TAG).d("Auto-skipping to next track due to unrecoverable error")
-            skipOnError()
-        } else {
-            Timber.tag(TAG).d("Stopping playback due to unrecoverable error")
-            stopOnError()
+            PlaybackErrorAction.UNRECOVERABLE -> {
+                if (dataStore.get(AutoSkipNextOnErrorKey, false)) {
+                    Timber.tag(TAG).d("Auto-skipping to next track due to unrecoverable error")
+                    skipOnError()
+                } else {
+                    Timber.tag(TAG).d("Stopping playback due to unrecoverable error")
+                    stopOnError()
+                }
+            }
         }
     }
 
@@ -3507,9 +3193,9 @@ class MusicService :
 
                         Timber.tag(TAG).d("Retrying playback for $mediaId after AudioTrack error")
 
-                        if (wasPlayingBeforeAudioFocusLoss) {
+                        if (audioFocusController.wasPlayingBeforeAudioFocusLoss) {
                             delay(500) // Brief delay to allow renderer to be ready
-                            if (hasAudioFocus && playerInitialized.value) {
+                            if (audioFocusController.hasAudioFocus && playerInitialized.value) {
                                 if (castConnectionHandler?.isCasting?.value != true) {
                                     player.play()
                                 }
@@ -4995,7 +4681,7 @@ class MusicService :
                     it.pause()
                     it.stop()
                 }
-                wasPlayingBeforeAudioFocusLoss = false
+                audioFocusController.wasPlayingBeforeAudioFocusLoss = false
                 abandonAudioFocus()
             }
         }.onFailure { Timber.tag(TAG).e(it, "Failed to stop playback on task clear") }
@@ -5739,7 +5425,7 @@ class MusicService :
     }
 
     private fun releaseExoPlayer(player: ExoPlayer) {
-        playerNormalizationProcessors.remove(player)
+        audioNormalizer.unregisterProcessor(player)
         playerSilenceProcessors.remove(player)
         playerEqualizerProcessors.remove(player)?.let(equalizerService::removeAudioProcessor)
         player.release()
@@ -5784,13 +5470,3 @@ class MusicService :
     }
 }
 
-internal fun normalizationGainMb(
-    loudnessDb: Double?,
-    perceptualLoudnessDb: Double?,
-    targetLufs: Float,
-): Int? {
-    val measuredLufs = perceptualLoudnessDb ?: loudnessDb?.let { it + LoudnessLevel.AGGRESSIVE.targetLufs }
-    return measuredLufs
-        ?.let { (-(it - targetLufs) * 100.0).toInt() }
-        ?.coerceIn(-1500, 300)
-}
