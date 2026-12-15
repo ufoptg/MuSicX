@@ -81,9 +81,21 @@ jobs:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
 
+      - name: Build Wear Debug APK
+        run: ./gradlew --console=plain :wear:assembleDebug --warning-mode summary
+        env:
+          METROLIST_APPLICATION_ID: dev.ufoptg.musicx.pr.p${{ github.event.number }}
+          METROLIST_DEBUG_KEYSTORE_PATH: pr-debug.keystore
+
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
           name: MuSicX-PR-${{ github.event.number }}
           path: app/build/outputs/apk/foss/debug/*.apk
+
+      - name: Upload Wear APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: MuSicX-Wear-PR-${{ github.event.number }}
+          path: wear/build/outputs/apk/debug/*.apk
 

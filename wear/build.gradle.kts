@@ -99,6 +99,10 @@ dependencies {
     implementation("androidx.wear.compose:compose-material:1.5.1")
     implementation("androidx.wear.compose:compose-foundation:1.5.1")
 
+    // Artwork loading (same Coil setup as the phone app).
+    implementation(libs.coil)
+    implementation(libs.coil.network.okhttp)
+
     // Wear Data Layer + Task.await() support.
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
