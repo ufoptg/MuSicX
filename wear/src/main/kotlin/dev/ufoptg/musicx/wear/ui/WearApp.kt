@@ -10,12 +10,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.Color
+import androidx.wear.compose.material.Colors
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Scaffold
 import androidx.wear.compose.material.TimeText
 import androidx.wear.compose.material.Vignette
 import androidx.wear.compose.material.VignettePosition
-import androidx.wear.compose.material.wearMaterialColorPalette
 import dev.ufoptg.musicx.wear.PhoneBridge
 import dev.ufoptg.musicx.wear.model.MediaItem
 import dev.ufoptg.musicx.wear.model.NowPlaying
@@ -32,7 +32,7 @@ private sealed interface Screen {
 }
 
 /** Spotify-style identity: black canvas, green primary, surface grays. */
-private val MusicXColors = wearMaterialColorPalette(
+private val MusicXColors = Colors(
     primary = SpotifyGreen,
     onPrimary = Color.White,
     background = Color.Black,
