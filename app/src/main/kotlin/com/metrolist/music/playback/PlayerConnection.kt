@@ -65,10 +65,57 @@ class PlayerConnection(
 ) : Player.Listener {
     private companion object {
         private const val TAG = "PlayerConnection"
+        private const val LATENCY_TAG = "PlaybackLatency"
     }
+
+    // Latency instrumentation for tap-to-play measurement
+    @Volatile
+    private var playRequestTimeMs: Long = 0L
+
+    @Volatile
+    private var streamResolvedTimeMs: Long = 0L
+
+    @Volatile
+    private var currentPlayMediaId: String? = null
 
     val service = binder.service
     private val playerReadinessFlow = service.isPlayerReady
+
+    // region Latency instrumentation
+
+    private fun markPlayRequested(mediaId: String?) {
+        playRequestTimeMs = System.currentTimeMillis()
+        streamResolvedTimeMs = 0L
+        currentPlayMediaId = mediaId
+        Timber.tag(LATENCY_TAG).d("play_requested mediaId=$mediaId")
+    }
+
+    private fun markStreamResolved() {
+        if (playRequestTimeMs > 0) {
+            streamResolvedTimeMs = System.currentTimeMillis()
+            val elapsed = streamResolvedTimeMs - playRequestTimeMs
+            Timber.tag(LATENCY_TAG).d("stream_resolved mediaId=$currentPlayMediaId elapsedMs=$elapsed")
+        }
+    }
+
+    private fun markFirstBufferReady() {
+        if (playRequestTimeMs > 0 && streamResolvedTimeMs > 0) {
+            val now = System.currentTimeMillis()
+            val totalElapsed = now - playRequestTimeMs
+            val resolveElapsed = streamResolvedTimeMs - playRequestTimeMs
+            val bufferElapsed = now - streamResolvedTimeMs
+            Timber.tag(LATENCY_TAG).d(
+                "first_buffer_ready mediaId=$currentPlayMediaId " +
+                    "totalMs=$totalElapsed resolveMs=$resolveElapsed bufferMs=$bufferElapsed"
+            )
+            // Reset for next play
+            playRequestTimeMs = 0L
+            streamResolvedTimeMs = 0L
+            currentPlayMediaId = null
+        }
+    }
+
+    // endregion
 
     private fun getPlayerSafe(): ExoPlayer {
         check(playerReadinessFlow.value) {
@@ -371,6 +418,9 @@ class PlayerConnection(
         if (!playerReadinessFlow.value) {
             Timber.tag(TAG).w("playQueue called before player ready; delegating to service")
         }
+        // Latency instrumentation: mark play requested
+        val mediaId = queue.preloadItem?.id
+        markPlayRequested(mediaId)
         try {
             service.playQueue(queue)
         } catch (e: Exception) {
@@ -718,6 +768,18 @@ class PlayerConnection(
     override fun onPlaybackStateChanged(state: Int) {
         playbackState.value = state
         error.value = player.playerError
+
+        // Latency instrumentation: mark first buffer ready and stream resolved
+        if (state == Player.STATE_READY && playRequestTimeMs > 0) {
+            // If stream resolved hasn't been marked yet, mark it now (buffering started = stream resolved)
+            if (streamResolvedTimeMs == 0L) {
+                markStreamResolved()
+            }
+            markFirstBufferReady()
+        } else if (state == Player.STATE_BUFFERING && playRequestTimeMs > 0 && streamResolvedTimeMs == 0L) {
+            // Buffering started means stream URL was resolved and player is loading
+            markStreamResolved()
+        }
     }
 
     override fun onPlayWhenReadyChanged(

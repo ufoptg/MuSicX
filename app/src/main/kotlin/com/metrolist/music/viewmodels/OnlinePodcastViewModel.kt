@@ -1,5 +1,7 @@
 package com.metrolist.music.viewmodels
 
+import com.metrolist.music.extensions.stringArg
+
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -31,7 +33,7 @@ class OnlinePodcastViewModel @Inject constructor(
     val database: MusicDatabase,
     private val syncUtils: SyncUtils,
 ) : ViewModel() {
-    private val podcastId = savedStateHandle.get<String>("podcastId")!!
+    private val podcastId = savedStateHandle.stringArg("podcastId").orEmpty()
 
     val podcast = MutableStateFlow<PodcastItem?>(null)
     val episodes = MutableStateFlow<List<EpisodeItem>>(emptyList())

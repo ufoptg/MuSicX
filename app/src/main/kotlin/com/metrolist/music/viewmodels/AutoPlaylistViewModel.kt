@@ -6,6 +6,8 @@
 
 package com.metrolist.music.viewmodels
 
+import com.metrolist.music.extensions.stringArg
+
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -44,7 +46,7 @@ constructor(
     savedStateHandle: SavedStateHandle,
     private val syncUtils: SyncUtils,
 ) : ViewModel() {
-    val playlist = savedStateHandle.get<String>("playlist")!!
+    val playlist = savedStateHandle.stringArg("playlist").orEmpty()
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing = _isRefreshing.asStateFlow()

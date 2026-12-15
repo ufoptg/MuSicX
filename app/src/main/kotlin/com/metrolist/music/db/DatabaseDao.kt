@@ -63,11 +63,30 @@ import com.metrolist.music.utils.ArtistNameAliases
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.runBlocking
 import java.text.Collator
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.util.Locale
+
+/**
+ * Filter for artist queries by source: local files vs remote (YouTube) artists.
+ */
+enum class ArtistSourceFilter {
+    /** All artists (local + remote). Default behavior. */
+    ALL,
+
+    /** Only local artists (files in library). */
+    LOCAL_ONLY,
+
+    /** Only remote artists (YouTube). */
+    REMOTE_ONLY,
+
+    /**
+     * YouTube artists and local artists (excludes other remote).
+     * This was the previous hardcoded behavior.
+     */
+    YOUTUBE_AND_LOCAL,
+}
 
 /**
  * Helloo! Note from a dev:
@@ -82,6 +101,8 @@ import java.util.Locale
  */
 @Dao
 interface DatabaseDao {
+    // region Songs - Basic Queries
+
     @Query("SELECT * FROM song WHERE id = :songId LIMIT 1")
     suspend fun songEntity(songId: String): SongEntity?
 
@@ -135,6 +156,8 @@ interface DatabaseDao {
 
     @Query("SELECT * FROM song WHERE isEpisode = 1 AND inLibrary IS NOT NULL ORDER BY inLibrary")
     suspend fun savedEpisodeEntitiesByCreateDateAsc(): List<SongEntity>
+    // region Songs - Library Queries
+
 
     @Transaction
     @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL ORDER BY rowId")
@@ -190,6 +213,8 @@ interface DatabaseDao {
 
         SongSortType.PLAY_TIME -> songsByPlayTimeAsc()
     }.map { it.reversed(descending) }
+    // region Songs - Liked Queries
+
 
     @Transaction
     @Query("SELECT * FROM song WHERE liked ORDER BY rowId")
@@ -248,6 +273,8 @@ interface DatabaseDao {
     @Transaction
     @Query("SELECT COUNT(1) FROM song WHERE liked")
     fun likedSongsCount(): Flow<Int>
+    // region Songs - Album Queries
+
 
     @Transaction
     @Query("SELECT song.* FROM song JOIN song_album_map ON song.id = song_album_map.songId WHERE song_album_map.albumId = :albumId")
@@ -260,6 +287,8 @@ interface DatabaseDao {
             "ORDER BY song_album_map.`index`, song.rowId LIMIT :limit OFFSET :offset",
     )
     suspend fun albumSongs(albumId: String, limit: Int, offset: Int): List<Song>
+    // region Songs - Playlist Queries
+
 
     @Transaction
     @Query("SELECT * FROM playlist_song_map WHERE playlistId = :playlistId ORDER BY position")
@@ -288,6 +317,8 @@ interface DatabaseDao {
     @Query(
         "SELECT song.* FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = :artistId AND inLibrary IS NOT NULL ORDER BY inLibrary",
     )
+    // region Songs - Artist Queries
+
     fun artistSongsByCreateDateAsc(artistId: String): Flow<List<Song>>
 
     @Transaction
@@ -358,6 +389,8 @@ interface DatabaseDao {
         ORDER BY play_times.totalPlayTime DESC
         """
     )
+    // region Statistics - Most Played
+
     fun mostPlayedSongsByArtist(artistId: String, fromTimeStamp: LocalDateTime, toTimeStamp: LocalDateTime): Flow<List<Song>>
 
     @Transaction
@@ -763,6 +796,8 @@ interface DatabaseDao {
     @Transaction
     @Query("SELECT * FROM lyrics WHERE id = :id")
     fun lyrics(id: String?): Flow<LyricsEntity?>
+    // region Artists - Queries
+
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
@@ -850,7 +885,11 @@ interface DatabaseDao {
     )
     fun artistsBookmarkedByPlayTimeAsc(): Flow<List<Artist>>
 
-    fun artists(sortType: ArtistSortType, descending: Boolean) =
+    fun artists(
+        sortType: ArtistSortType,
+        descending: Boolean,
+        sourceFilter: ArtistSourceFilter = ArtistSourceFilter.YOUTUBE_AND_LOCAL,
+    ) =
         when (sortType) {
             ArtistSortType.CREATE_DATE -> artistsByCreateDateAsc()
             ArtistSortType.NAME -> artistsByNameAsc()
@@ -858,11 +897,15 @@ interface DatabaseDao {
             ArtistSortType.PLAY_TIME -> artistsByPlayTimeAsc()
         }.map { artists ->
             artists
-                .filter { it.artist.isYouTubeArtist || it.artist.isLocal } // TODO: add ui to filter by local or remote or something idk
+                .filter { artist -> artist.matchesSourceFilter(sourceFilter) }
                 .reversed(descending)
         }
 
-    fun artistsBookmarked(sortType: ArtistSortType, descending: Boolean) =
+    fun artistsBookmarked(
+        sortType: ArtistSortType,
+        descending: Boolean,
+        sourceFilter: ArtistSourceFilter = ArtistSourceFilter.YOUTUBE_AND_LOCAL,
+    ) =
         when (sortType) {
             ArtistSortType.CREATE_DATE -> artistsBookmarkedByCreateDateAsc()
             ArtistSortType.NAME -> artistsBookmarkedByNameAsc()
@@ -870,13 +913,15 @@ interface DatabaseDao {
             ArtistSortType.PLAY_TIME -> artistsBookmarkedByPlayTimeAsc()
         }.map { artists ->
             artists
-                .filter { it.artist.isYouTubeArtist || it.artist.isLocal } // TODO: add ui to filter by local or remote or something idk
+                .filter { artist -> artist.matchesSourceFilter(sourceFilter) }
                 .reversed(descending)
         }
 
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query("SELECT *, (SELECT COUNT(1) FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = artist.id AND song.inLibrary IS NOT NULL) AS songCount FROM artist WHERE id = :id")
     fun artist(id: String): Flow<Artist?>
+    // region Albums - Queries
+
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
@@ -1114,6 +1159,8 @@ interface DatabaseDao {
         "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE bookmarkedAt IS NOT NULL ORDER BY lastUpdateTime",
     )
     fun playlistsByUpdatedDateAsc(): Flow<List<Playlist>>
+    // region Playlists - Queries
+
 
     @Transaction
     @Query("SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE bookmarkedAt IS NOT NULL ORDER BY name")
@@ -1403,6 +1450,8 @@ interface DatabaseDao {
             }
         SongSortType.PLAY_TIME -> downloadedPodcastEpisodesByPlayTimeAsc()
     }.map { it.reversed(descending) }
+    // region Search
+
 
     @Transaction
     @Query("SELECT * FROM song WHERE title LIKE '%' || :query || '%' AND inLibrary IS NOT NULL LIMIT :previewSize")
@@ -1495,6 +1544,8 @@ interface DatabaseDao {
         ORDER BY event.id DESC
         """,
     )
+    // region History & Events
+
     fun historyEvents(
         tomorrowStart: LocalDateTime,
         todayStart: LocalDateTime,
@@ -1554,23 +1605,6 @@ interface DatabaseDao {
 
     @Query("UPDATE playCount SET count = count + 1 WHERE song = :songId AND year = :year AND month = :month")
     fun incrementPlayCount(songId: String, year: Int, month: Int)
-
-    /**
-     * Increment by one the play count with today's year and month.
-     */
-    fun incrementPlayCount(songId: String) {
-        val time = LocalDateTime.now().atOffset(ZoneOffset.UTC)
-        var oldCount: Int
-        runBlocking {
-            oldCount = getPlayCountByMonth(songId, time.year, time.monthValue).first()
-        }
-
-        // add new
-        if (oldCount <= 0) {
-            insert(PlayCountEntity(songId, time.year, time.monthValue, 0))
-        }
-        incrementPlayCount(songId, time.year, time.monthValue)
-    }
 
     @Transaction
     @Query("UPDATE song SET inLibrary = :inLibrary WHERE id = :songId")
@@ -1645,6 +1679,8 @@ interface DatabaseDao {
     // came from a relation, and those do not carry cachedPageJson.
     @Query("UPDATE artist SET thumbnailUrl = :thumbnailUrl WHERE id = :artistId")
     fun updateArtistThumbnail(artistId: String, thumbnailUrl: String)
+    // region CRUD Operations
+
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insert(song: SongEntity): Long
@@ -2080,4 +2116,16 @@ interface DatabaseDao {
 
     @Query("DELETE FROM qobuz_match WHERE youtubeId = :youtubeId")
     fun deleteQobuzMatch(youtubeId: String)
+
+    // region Artist source filtering
+
+    private fun Artist.matchesSourceFilter(filter: ArtistSourceFilter): Boolean =
+        when (filter) {
+            ArtistSourceFilter.ALL -> true
+            ArtistSourceFilter.LOCAL_ONLY -> artist.isLocal
+            ArtistSourceFilter.REMOTE_ONLY -> !artist.isLocal
+            ArtistSourceFilter.YOUTUBE_AND_LOCAL -> artist.isYouTubeArtist || artist.isLocal
+        }
+
+    // endregion
 }

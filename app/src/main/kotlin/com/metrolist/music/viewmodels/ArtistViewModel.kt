@@ -6,6 +6,8 @@
 
 package com.metrolist.music.viewmodels
 
+import com.metrolist.music.extensions.stringArg
+
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,7 +66,7 @@ class ArtistViewModel @Inject constructor(
     private val syncUtils: SyncUtils,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    val artistId = savedStateHandle.get<String>("artistId")!!
+    val artistId = savedStateHandle.stringArg("artistId").orEmpty()
     private val isPodcastChannel = savedStateHandle.get<Boolean>("isPodcastChannel") ?: false
     var artistPage by mutableStateOf<ArtistPage?>(null)
 

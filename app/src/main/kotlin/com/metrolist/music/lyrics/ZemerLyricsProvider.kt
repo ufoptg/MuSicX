@@ -146,10 +146,13 @@ object ZemerLyricsProvider : LyricsProvider {
             ?.data?.firstOrNull { it.id == songId } ?: return null
         val ls = song.lyrics.filter { it.start != null && !it.text.isNullOrBlank() }
         if (ls.size < 4) return null
-        for (k in 1 until ls.size) if (ls[k].start!! + 0.01 < ls[k - 1].start!!) return null
+        val starts = ls.mapNotNull { it.start }
+        if (starts.size != ls.size) return null
+        for (k in 1 until starts.size) if (starts[k] + 0.01 < starts[k - 1]) return null
         val dur = song.duration
-        if (ls.first().start!! < 0 || (dur != null && dur > 0 && ls.last().start!! > dur + 2)) return null
-        return ls.joinToString("\n") { "[${lrcTime(it.start!!)}]${it.text!!.trim()}" }
+        if (starts.first() < 0 || (dur != null && dur > 0 && starts.last() > dur + 2)) return null
+        return ls.mapIndexed { i, line -> "[${lrcTime(starts[i])}]${line.text.orEmpty().trim()}" }
+            .joinToString("\n")
     }
 
     private fun lrcTime(s: Double): String {

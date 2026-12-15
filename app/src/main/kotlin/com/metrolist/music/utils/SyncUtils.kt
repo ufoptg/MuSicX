@@ -1587,7 +1587,12 @@ class SyncUtils @Inject constructor(
                     return@forEach
                 }
                 try {
-                    executeSyncPlaylist(playlist.browseId!!, playlist.id)
+                    val browseId = playlist.browseId
+                    if (browseId == null) {
+                        Timber.d("Skipping playlist ${playlist.name} — no browseId (local playlist)")
+                        return@forEach
+                    }
+                    executeSyncPlaylist(browseId, playlist.id)
                     delay(DB_OPERATION_DELAY_MS)
                 } catch (e: Exception) {
                     Timber.e(e, "Failed to sync playlist ${playlist.name}")

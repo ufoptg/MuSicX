@@ -112,6 +112,9 @@ constructor(
             // range is already cached. Using length=1 (old behavior) short-
             // circuited after any brief playback and left downloads stuck on
             // a non-HTTP media-id URI for missing ranges.
+            // ponytail: ResolvingDataSource.Factory is a synchronous ExoPlayer API, so suspend
+            // calls must block here; hops to Dispatchers.IO (download thread) — upgrade path is
+            // an async resolver if Media3 exposes one.
             val contentLength =
                 runBlocking(Dispatchers.IO) {
                     database.song(mediaId).first()?.format?.contentLength
@@ -134,6 +137,7 @@ constructor(
             }
             val cacheGeneration = songUrlCache.generation(mediaId)
 
+            // ponytail: see contentLength block above — forced sync boundary on Dispatchers.IO.
             val playbackData = runBlocking(Dispatchers.IO) {
                 val song = database.songEntity(mediaId)
                 InnerTubeXPlayer.playerResponseForPlayback(

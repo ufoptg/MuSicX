@@ -131,9 +131,7 @@ object Updater {
         withContext(Dispatchers.IO) {
             runCatching {
                 // Return cached if available and not forcing refresh
-                if (cachedReleaseInfo != null && !forceRefresh) {
-                    return@runCatching cachedReleaseInfo!!
-                }
+                cachedReleaseInfo?.takeIf { !forceRefresh }?.let { return@runCatching it }
                 
                 val response = client.get("$GITHUB_API_BASE/releases/latest")
                     .bodyAsText()
@@ -241,12 +239,13 @@ object Updater {
                 val shouldFetch = forceRefresh || 
                     (System.currentTimeMillis() - lastCheckTime) > CHECK_INTERVAL_MILLIS
                 
-                if (!shouldFetch && cachedReleaseInfo != null) {
+                val cached = cachedReleaseInfo
+                if (!shouldFetch && cached != null) {
                     val hasUpdate = isUpdateAvailable(
                         BuildConfig.BASE_VERSION_NAME,
-                        cachedReleaseInfo!!.versionName
+                        cached.versionName
                     )
-                    return@runCatching cachedReleaseInfo!! to hasUpdate
+                    return@runCatching cached to hasUpdate
                 }
                 
                 val result = getLatestRelease(forceRefresh = true)

@@ -115,6 +115,42 @@ internal class StreamUrlCache(
         }
     }
 
+    /**
+     * Prefetch stream URLs for the given mediaIds.
+     * Skips already-cached entries. Resolver failures are swallowed (cache miss on playback).
+     *
+     * @param mediaIds List of media IDs to prefetch
+     * @param resolver Suspend function to resolve a mediaId to CachedStreamUrl (or null on failure)
+     */
+    suspend fun prefetch(
+        mediaIds: List<String>,
+        resolver: suspend (String) -> CachedStreamUrl?,
+    ) {
+        if (mediaIds.isEmpty()) return
+
+        for (mediaId in mediaIds) {
+            // Skip if already cached
+            if (this[mediaId] != null) continue
+
+            try {
+                val stream = resolver(mediaId) ?: continue
+                // Cache with generous TTL (stream URLs typically valid for hours)
+                put(
+                    mediaId = mediaId,
+                    url = stream.url,
+                    requestHeaders = stream.requestHeaders,
+                    clientName = stream.clientName,
+                    expiresInSeconds = 3600, // 1 hour
+                    requireBoundedRange = stream.requireBoundedRange,
+                    rangeChunkSizeBytes = stream.rangeChunkSizeBytes,
+                    useRangeChunks = stream.useRangeChunks,
+                )
+            } catch (e: Exception) {
+                // Swallow failures - playback will resolve on demand
+            }
+        }
+    }
+
     private fun advanceGeneration(mediaId: String) {
         generations[mediaId] = (generations[mediaId] ?: 0L) + 1L
     }
