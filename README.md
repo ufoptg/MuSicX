@@ -25,7 +25,7 @@ https://metrolist.cc/listen?code=04UMRJ89
 >
 > Available for **Android** (stable) and **Windows** (desktop port in progress on `feat/windows-desktop`).
 >
-> Latest stable: **v13.14.5**
+> Latest stable: **v13.15.5**
 
 > [!WARNING]
 > **Regional Restriction** — If YouTube Music is unavailable in your region, this app will not work without a **VPN or proxy** connecting to a supported region.
@@ -57,6 +57,9 @@ Features added on top of Metrolist upstream:
 
 | Feature | Status | Notes |
 |---|---|---|
+| 🟢 **Diagnose Playback** ✨ new | Shipped | New **Settings → Diagnose playback** screen runs on-device playback checks — network reachability, stream resolution, and playback error policy — and renders a per-section OK / Warning / Failed report you can copy straight into a bug report. No account or connection to our servers involved; it diagnoses your install from local state alone. |
+| 🟢 **Faster track changes** ✨ new | Shipped | Playback-start tuning: the next two tracks' stream URLs are prefetched in the background (bounded, and predictive downloads only on unmetered networks), and play-request latency is instrumented end-to-end so slow starts are visible in logs instead of mysterious. |
+| 🟢 **Playback engine refactor** (internal) | Shipped | The playback service was decomposed into focused, individually testable components — playback error policy, queue assembly, audio focus handling, loudness normalisation, episode position persistence, bounded stream prefetch, plus extracted update-checking and search-merging logic — with **zero behaviour change and zero database schema changes**. Same playback you had, easier for contributors to change safely. |
 | 🟢 **Discover Something New** ✨ new | Shipped v13.14.5 | A taste-seeded discovery row on **Home** plus a synthetic **Library** tile. Seeds come from your own history — 5 recent, 5 most-played, and up to 15 random liked songs — then expand through YouTube `related()`. **Played history is always excluded**, so nothing you've already heard resurfaces. The Home row holds 20 visible tracks plus a hidden reserve of 5: tapping the section title immediately plays a surprise track that isn't shown, and each tap swaps in a new one. The Library tile opens a browsable 50-track list with a refresh action. Batches live in memory only, so reopening the app yields a fresh set. |
 | 🟢 **Interleaved playlist recommendations** ✨ new | Shipped v13.12 → v13.14 | The playlist *Enhance* (recommended) toggle **interleaves** one recommended track after every 3 songs instead of dumping them all at the bottom, so suggestions are discovered in context. As of **v13.14** this is unified across **all three** playlist types — Local, online YouTube Music, *and* Spotify — via a single shared `buildPlaylistRows` so the behaviour can't drift between screens (online YT and Spotify were converted from the old bottom-dump "Recommended" section). Drag-to-reorder is disabled while Enhance is on so playlist order can't be corrupted; queue start indices stay correct and any leftover recommendations still append at the end. |
 | 🟢 **Wider Start Radio scope** ✨ new | Shipped v13.13 | *Start radio* now **round-robin interleaves** related songs *through* the mix (after the current track) instead of appending them at the tail — so variety shows up early instead of after 20+ same-artist tracks. Any throttle/error during expansion falls back gracefully to the narrow mix, and the empty-radio retry fallback is preserved. |
