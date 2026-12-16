@@ -22,8 +22,8 @@ android {
         applicationId = applicationIdOverride ?: "dev.ufoptg.musicx"
         minSdk = 30          // Wear OS 3+
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
 
     // Mirror the phone app's signing so phone + watch share the same certificate
