@@ -69,10 +69,9 @@ object InnerTubeXPlayer {
                             playlistId == "MLPT" ||
                             playlistId?.contains("MLPT") == true,
                 ).withStreamCapabilities(
-                    allowHls = false,
-                    // Allow SABR clients when the caller wants video: some music videos
-                    // only serve video via SABR/HLS manifests. Audio-only resolution keeps
-                    // SABR disabled to preserve existing behavior.
+                    // Allow HLS for video tracks (some videos only serve via HLS/SABR manifests).
+                    // Audio-only resolution keeps HLS disabled to preserve existing behavior.
+                    allowHls = contentHints.wantVideo,
                     allowSabr = contentHints.wantVideo,
                     allowBoundedRange = allowBoundedRange,
                 )
