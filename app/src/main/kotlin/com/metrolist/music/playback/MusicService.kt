@@ -2519,8 +2519,6 @@ class MusicService :
         // Prefetch next 2 tracks' streams (bounded window)
         prefetchNextTracks()
 
-
-
         scrobbleManager?.onSongStop()
         if (player.playWhenReady && player.playbackState == Player.STATE_READY) {
             scrobbleManager?.onSongStart(player.currentMetadata, duration = player.duration)
