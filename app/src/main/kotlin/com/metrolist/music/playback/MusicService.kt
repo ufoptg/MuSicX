@@ -2420,43 +2420,6 @@ class MusicService :
         }
     }
 
-    /**
-     * Predictively download next 2 tracks in queue (unmetered only).
-     * Reuses Task 13 guardrails: bounded window, unmetered-only, cancel on queue change.
-     * Targets DownloadUtil instead of stream cache.
-     */
-    private fun predictiveDownloadNextTracks() {
-        // Skip if offline or waiting for network
-        if (!isNetworkConnected.value || waitingForNetworkConnection.value) {
-            return
-        }
-
-        // Skip on metered connection (data saver) - downloads are expensive
-        if (isOnMeteredConnection()) {
-            return
-        }
-
-        val currentIndex = player.currentMediaItemIndex
-        val mediaItemCount = player.mediaItemCount
-
-        // Get next 2 media IDs
-        for (i in 1..2) {
-            val nextIndex = currentIndex + i
-            if (nextIndex < mediaItemCount) {
-                player.getMediaItemAt(nextIndex)?.mediaId?.let { mediaId ->
-                    scope.launch(Dispatchers.IO + SilentHandler) {
-                        try {
-                            downloadUtil.download(mediaId)
-                            Timber.tag(TAG).d("Predictively downloading next track: $mediaId")
-                        } catch (e: Exception) {
-                            // Swallow failures - playback will stream on demand
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     private fun openAudioEffectSession() = audioNormalizer.openEffectSession()
 
     private fun closeAudioEffectSession(sessionIdOverride: Int? = null, clearNormalizationCache: Boolean = true) =
@@ -2556,8 +2519,7 @@ class MusicService :
         // Prefetch next 2 tracks' streams (bounded window)
         prefetchNextTracks()
 
-        // Predictively download next tracks (unmetered only)
-        predictiveDownloadNextTracks()
+
 
         scrobbleManager?.onSongStop()
         if (player.playWhenReady && player.playbackState == Player.STATE_READY) {

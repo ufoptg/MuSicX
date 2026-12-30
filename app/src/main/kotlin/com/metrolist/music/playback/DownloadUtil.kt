@@ -302,7 +302,7 @@ constructor(
                                 Download.STATE_FAILED,
                                 Download.STATE_STOPPED,
                                 Download.STATE_REMOVING -> {
-                                    database.updateDownloadedInfo(download.request.id, false, null)
+                                    database.updateDownloadedInfo(download.request.id, true, null)
                                 }
                                 else -> {
                                 }
